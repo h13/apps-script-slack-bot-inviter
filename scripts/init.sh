@@ -11,11 +11,18 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/init.sh [--title "Project Name"] [--type standalone|sheets|docs|slides|forms] [--gcp-project <PROJECT_NUMBER>]
+#                     [--production-reviewers <team-slug|user>[,...]] [--development-reviewers <team-slug|user>[,...]]
+#                     [--prevent-self-review] [--branch-policy]
+#
+# Environment protection options are forwarded to
+# ./scripts/configure-environments.sh (also runnable standalone on existing
+# repos). Without them, environments are created unprotected as before.
 
 TITLE=""
 SCRIPT_TYPE="standalone"
 GCP_PROJECT=""
 VALID_TYPES="standalone sheets docs slides forms"
+ENV_PROTECT_ARGS=()
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -30,6 +37,14 @@ while [[ $# -gt 0 ]]; do
     --gcp-project)
       GCP_PROJECT="$2"
       shift 2
+      ;;
+    --production-reviewers|--development-reviewers)
+      ENV_PROTECT_ARGS+=("$1" "$2")
+      shift 2
+      ;;
+    --prevent-self-review|--branch-policy)
+      ENV_PROTECT_ARGS+=("$1")
+      shift
       ;;
     *)
       echo "Unknown option: $1" >&2
@@ -132,8 +147,11 @@ gh_ensure_environment() {
   local env="$1"
   local repo
   repo=$(gh repo view --json nameWithOwner -q '.nameWithOwner')
-  # Create environment if it doesn't exist (idempotent PUT)
-  gh api -X PUT "repos/${repo}/environments/${env}" --silent 2>/dev/null || true
+  # PUT replaces the environment's protection settings, so only create when
+  # the environment does not exist yet.
+  if ! gh api "repos/${repo}/environments/${env}" --silent 2>/dev/null; then
+    gh api -X PUT "repos/${repo}/environments/${env}" --silent 2>/dev/null || true
+  fi
 }
 
 setup_github() {
@@ -194,8 +212,8 @@ gl_set_variable() {
         --method PUT \
         --raw-field "value=${value}" \
         --raw-field "environment_scope=${env_scope}" \
-        --raw-field "protected=${protected}" >/dev/null 2>&1 ||
-        die "Failed to update ${key} (${env_scope})"
+        --raw-field "protected=${protected}" >/dev/null 2>&1 \
+        || die "Failed to update ${key} (${env_scope})"
     else
       die "Failed to create ${key} (${env_scope}): ${result}"
     fi
@@ -326,6 +344,12 @@ if [[ "$PLATFORM" == "github" ]]; then
   setup_github "$DEV_SCRIPT_ID" "$DEV_DEPLOYMENT_ID" "$PROD_SCRIPT_ID" "$PROD_DEPLOYMENT_ID"
 elif [[ "$PLATFORM" == "gitlab" ]]; then
   setup_gitlab "$DEV_SCRIPT_ID" "$DEV_DEPLOYMENT_ID" "$PROD_SCRIPT_ID" "$PROD_DEPLOYMENT_ID"
+fi
+
+# Environment protection (optional; see scripts/configure-environments.sh)
+if [[ ${#ENV_PROTECT_ARGS[@]} -gt 0 ]]; then
+  echo ""
+  "$(dirname "$0")/configure-environments.sh" "${ENV_PROTECT_ARGS[@]}"
 fi
 
 # Cleanup
